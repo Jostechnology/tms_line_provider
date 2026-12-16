@@ -1,4 +1,3 @@
-import traceback
 from fastapi import APIRouter, Request, HTTPException
 from linebot.v3 import WebhookHandler
 from linebot.v3.messaging import (
@@ -12,6 +11,9 @@ from app.repositories.token_repository import get_company_by_token
 from app.repositories.recipient_repository import opt_out
 from app.repositories.line_tms_repository import upsert_line_tms_link
 from app.services.account_link import consume_link_code
+from app.logging_config import get_logger
+
+log = get_logger("app.webhook")
 
 router = APIRouter(tags=["LINE Webhook"])
 
@@ -75,7 +77,7 @@ async def webhook(token: str, request: Request):
         user_id = event.source.user_id
         opt_out(company_id, user_id)
         set_user_state(company_id, user_id, {"status": "idle"})
-        print(f"[webhook] unfollow/block company={company_id} user={user_id} — opted out")
+        log.info("unfollow/block — opted out | company=%s user=%s", company_id, user_id)
 
     @handler.add(MessageEvent, message=TextMessageContent)
     def handle_message(event):
@@ -94,7 +96,7 @@ async def webhook(token: str, request: Request):
                     # the channel the userId is scoped to. Bind it so pushes route back
                     # through the same OA.
                     upsert_line_tms_link(company_id, tms_username, user_id, oa_token=token)
-                    print(f"[link] bound company={company_id} tms={tms_username} user={user_id}")
+                    log.info("link bound | company=%s tms=%s user=%s", company_id, tms_username, user_id)
                     _reply(event.reply_token, f"เชื่อมต่อบัญชี {tms_username} เรียบร้อยแล้ว ✅")
                 else:
                     _reply(event.reply_token, "รหัสเชื่อมต่อไม่ถูกต้องหรือหมดอายุ กรุณาขอรหัสใหม่จากระบบ TMS")
@@ -104,7 +106,11 @@ async def webhook(token: str, request: Request):
             _reply(event.reply_token, "ระบบไม่เข้าใจคำสั่ง กรุณาเลือกรายการที่จะทำหรือสอบถามทิ้งไว้ได้เลยครับ 🙏🏻")
 
         except Exception:
-            traceback.print_exc()
+            log.error(
+                "message handler failed | company=%s user=%s text=%r",
+                company_id, user_id, getattr(event.message, "text", None),
+                exc_info=True,
+            )
             _reply(event.reply_token, "เกิดข้อผิดพลาด กรุณาลองใหม่อีกครั้ง")
 
     @handler.add(PostbackEvent)
@@ -125,15 +131,20 @@ async def webhook(token: str, request: Request):
     try:
         handler.handle(body.decode("utf-8"), signature)
     except InvalidSignatureError:
-        print(
-            f"[webhook] invalid signature company={company_id} token={token[:10]}… "
-            f"sig_header={'present' if signature else 'MISSING'} "
-            f"secret_len={len(token_data['channel_secret'] or '')} body_len={len(body)} "
-            f"body_preview={body[:120]!r}"
+        log.warning(
+            "invalid signature | company=%s token=%s… sig_header=%s secret_len=%d "
+            "body_len=%d body_preview=%r",
+            company_id, token[:10],
+            "present" if signature else "MISSING",
+            len(token_data["channel_secret"] or ""), len(body), body[:120],
         )
         raise HTTPException(status_code=400, detail="Invalid signature")
     except Exception as e:
-        traceback.print_exc()
+        log.error(
+            "webhook handling failed | company=%s token=%s… body_len=%d body_preview=%r",
+            company_id, token[:10], len(body), body[:120],
+            exc_info=True,
+        )
         raise HTTPException(status_code=500, detail=str(e))
 
     return "OK"

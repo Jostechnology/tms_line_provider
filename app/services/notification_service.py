@@ -10,11 +10,14 @@ Flow:
   5. Log the attempt (sent / failed / no_recipient)
 """
 
-import traceback
 from typing import Optional
 from datetime import datetime, timezone
 
 import requests as http_requests
+
+from app.logging_config import get_logger
+
+log = get_logger("app.services.notification")
 
 from app.repositories.recipient_repository import get_recipient
 from app.repositories.delivery_log_repository import log_push
@@ -45,7 +48,10 @@ def _get_channel_token(company_id: str, oa_token: Optional[str] = None) -> Optio
         if row and row.company_id == company_id:
             return row.channel_access_token
         # oa_token exists but doesn't match this company — fall through to default
-        print(f"[notify] oa_token {oa_token[:10]}… doesn't match company={company_id}, falling back")
+        log.warning(
+            "oa_token mismatch, falling back to default OA | oa_token=%s… company=%s",
+            oa_token[:10], company_id,
+        )
 
     # Fallback: use first OA registered for this company
     rows = get_tokens_by_company(company_id)
@@ -67,7 +73,9 @@ def _push_line(line_user_id: str, message: dict, channel_access_token: str) -> N
         },
         timeout=10,
     )
-    resp.raise_for_status()
+    if resp.status_code != 200:
+        # raise_for_status() drops LINE's error body — keep it, it says *why*.
+        raise RuntimeError(f"LINE push {resp.status_code}: {resp.text[:300]}")
 
 
 def _build_message(event: BaseEvent) -> Optional[dict]:
@@ -105,7 +113,11 @@ def push_event(event: BaseEvent, customer_code: str) -> None:
     try:
         message = _build_message(event)
     except Exception:
-        traceback.print_exc()
+        log.error(
+            "build_message failed | company=%s event=%s trip=%s customer=%s",
+            company_id, event_type, event.trip_id, customer_code,
+            exc_info=True,
+        )
         message = None
 
     if message is None:
@@ -123,7 +135,10 @@ def push_event(event: BaseEvent, customer_code: str) -> None:
             status="no_recipient",
             error_detail="No opted-in LINE userId found for customer_code",
         )
-        print(f"[notify] no_recipient company={company_id} customer={customer_code} event={event_type}")
+        log.warning(
+            "no_recipient | company=%s customer=%s event=%s trip=%s",
+            company_id, customer_code, event_type, event.trip_id,
+        )
         return
 
     line_user_id = recipient.line_user_id
@@ -141,7 +156,10 @@ def push_event(event: BaseEvent, customer_code: str) -> None:
             line_user_id=line_user_id,
             error_detail="No OA token registered for tenant",
         )
-        print(f"[notify] no_oa_token company={company_id} event={event_type}")
+        log.error(
+            "no_oa_token | company=%s event=%s trip=%s customer=%s user=%s",
+            company_id, event_type, event.trip_id, customer_code, line_user_id,
+        )
         return
 
     # Push
@@ -156,10 +174,18 @@ def push_event(event: BaseEvent, customer_code: str) -> None:
             status="sent",
             line_user_id=line_user_id,
         )
-        print(f"[notify] sent company={company_id} user={line_user_id} event={event_type} oa={recipient.oa_token}")
+        log.info(
+            "sent | company=%s user=%s event=%s trip=%s customer=%s oa=%s",
+            company_id, line_user_id, event_type, event.trip_id, customer_code,
+            recipient.oa_token,
+        )
 
     except Exception as e:
-        traceback.print_exc()
+        log.error(
+            "push failed | company=%s user=%s event=%s trip=%s customer=%s err=%s",
+            company_id, line_user_id, event_type, event.trip_id, customer_code, e,
+            exc_info=True,
+        )
         log_push(
             company_id=company_id,
             trip_id=event.trip_id,
@@ -170,4 +196,3 @@ def push_event(event: BaseEvent, customer_code: str) -> None:
             line_user_id=line_user_id,
             error_detail=str(e),
         )
-        print(f"[notify] failed company={company_id} user={line_user_id} event={event_type} err={e}")

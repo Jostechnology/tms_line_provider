@@ -4,6 +4,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.database import init_db
 from app.auth import verify_required
+from app.logging_config import setup_logging, get_logger
+
+setup_logging()
+log = get_logger("app.main")
 
 from app.routers import line_oa, routers_webhook, tracking, recipients_router, line_tms_router
 from app.events.consumer import router as events_router
@@ -13,8 +17,11 @@ from app.repositories.delivery_log_repository import get_logs_by_tenant, get_log
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    log.info("startup: initializing database")
     init_db()
+    log.info("startup: ready")
     yield
+    log.info("shutdown")
 
 
 app = FastAPI(

@@ -1,10 +1,12 @@
-import traceback
 from fastapi import APIRouter, HTTPException, Depends
 
 from app.auth import verify_required
 from app.schemas.events_schema import parse_event, EventType
 from app.services.notification_service import push_event
 from app.repositories.token_repository import get_tokens_by_company
+from app.logging_config import get_logger
+
+log = get_logger("app.events.consumer")
 
 router = APIRouter(prefix="/api", tags=["Event Consumer"])
 
@@ -28,7 +30,7 @@ def dispatch(event) -> None:
     if handler:
         handler(event)
     else:
-        print(f"[consumer] No handler for event_type={event.event_type!r}")
+        log.warning("no handler for event_type=%r trip=%s", event.event_type, getattr(event, "trip_id", None))
 
 
 # ─── Handlers ─────────────────────────────────────────────────────────────────
@@ -46,13 +48,13 @@ def handle_stop_failed(event) -> None:
     push_event(event, customer_code=event.customer_code)
 
 def handle_stop_departed(event) -> None:
-    print(f"[stop.departed] trip={event.trip_id} stop={event.stop_id}")
+    log.info("stop.departed (silent) | trip=%s stop=%s", event.trip_id, event.stop_id)
 
 def handle_stop_load_start(event) -> None:
-    print(f"[stop.load_start] trip={event.trip_id} stop={event.stop_id}")
+    log.info("stop.load_start (silent) | trip=%s stop=%s", event.trip_id, event.stop_id)
 
 def handle_stop_load_end(event) -> None:
-    print(f"[stop.load_end] trip={event.trip_id} stop={event.stop_id}")
+    log.info("stop.load_end (silent) | trip=%s stop=%s", event.trip_id, event.stop_id)
 
 def handle_eta_slipped(event) -> None:
     push_event(event, customer_code=event.customer_code)
@@ -82,9 +84,10 @@ async def receive_event_admin(body: dict):
             "trip_id":    event.trip_id,
         }
     except ValueError as e:
+        log.warning("admin /events bad payload | err=%s body=%r", e, body)
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        traceback.print_exc()
+        log.error("admin /events failed | body=%r", body, exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -116,7 +119,8 @@ async def receive_event(company_id: str, body: dict):
             "trip_id":    event.trip_id,
         }
     except ValueError as e:
+        log.warning("/events/%s bad payload | err=%s body=%r", company_id, e, body)
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        traceback.print_exc()
+        log.error("/events/%s failed | body=%r", company_id, body, exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
